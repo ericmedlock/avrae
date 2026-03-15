@@ -1,7 +1,7 @@
-# Avrae Core Combat Contracts (Static Extraction)
+# Avrae Core Combat Contracts
 
-Scope: contracts inferred from combat/automation modules; explicitly marked where inferred.
-License note: treat as design/spec patterns to re-implement.
+Scope: contracts extracted from Avrae combat/action execution code.
+Method: static inspection only.
 
 ## Contract: Combatant
 
@@ -10,23 +10,27 @@ Primary sources:
 - `cogs5e/initiative/types.py`
 
 ### Explicit fields
-- Identity/ownership: `id`, `name`, `controller_id`, `type`
-- Initiative placement: `init`, `index`, `group_id`
-- Visibility: `private`
-- Core mutable resources: `hp`, `temp_hp`, `max_hp`, `ac`
-- Combat links: `combat`, `effects[]`
-- Statblock payload: stats/skills/saves/resistances/attacks/spellbook (varies by subtype)
+- Identity and ownership:
+  - `id`, `name`, `controller_id`, `type`
+- Initiative placement:
+  - `init`, `index`, `group_id`
+- Visibility:
+  - `private`
+- Resources and defenses:
+  - `hp`, `temp_hp`, `max_hp`, `ac`, `resistances`
+- Effect linkage:
+  - `effects[]`
+- Combat linkage:
+  - `combat`
 
-### Explicit behaviors
-- Effect lifecycle: `add_effect`, `remove_effect`, `remove_all_effects`, `active_effects(...)`
-- Turn hooks: `on_turn(num_turns)`, `on_remove()`
-- Derived defensive values: AC/HP/resistance overlays from active effects
-- Serialization: `to_dict`, subtype-specific `from_dict`
+### Explicit behavior contract
+- `add_effect`, `remove_effect`, `remove_all_effects`, `active_effects(mapper, reducer, default)`
+- `on_turn(num_turns)` and `on_remove()` lifecycle hooks
+- Serialization contract via `to_dict` and subtype `from_dict`
 
-### Inferred contract constraints
-- Combatant IDs are unique within a combat.
-- `index` is authoritative for turn pointer mapping after sorting.
-- Mutations to HP/AC/resistances are expected to be reflected in serialization for persistence.
+### INFERRED FROM CODE
+- Combatant IDs are intended as stable references in result/effect contracts.
+- Derived combatant values are layered from base values + active effects.
 
 ## Contract: Attack
 
@@ -35,38 +39,57 @@ Primary sources:
 - `cogs5e/models/automation/effects/attack.py`
 
 ### Explicit fields
-- Metadata: `name`, `verb`, `proper`, `criton`, `phrase`, `thumb`, `extra_crit_damage`, `activation_type`
-- Executable payload: `automation` (effect graph)
+- `name`
+- `automation` (effect graph payload)
+- Optional metadata: `verb`, `proper`, `criton`, `phrase`, `thumb`, `extra_crit_damage`, `activation_type`
 
-### Explicit behaviors
-- Serialization with versioning (`_v`, old/v1 migration paths).
-- Runtime execution is delegated through automation runner.
-- Optional attack-level defaults injected into args before run.
+### Explicit behavior contract
+- `Attack` is a wrapper around `Automation` execution.
+- Versioned serialization supports migration (`from_old`, `from_v1`, current `_v:2`).
+- Runtime path uses `run_attack` -> `run_automation` -> `automation.run`.
 
-### Inferred contract constraints
-- Attack contract is effectively "named wrapper around executable automation" rather than a flat to-hit/damage struct.
-- Deterministic replay depends on external control of dice and arg inputs.
+### INFERRED FROM CODE
+- The authoritative executable contract for an attack is its automation graph, not a fixed to-hit/damage tuple.
+
+## Contract: Action
+
+Primary sources:
+- `cogs5e/models/sheet/action.py`
+- `cogs5e/utils/actionutils.py`
+
+### Explicit fields
+- `name`, `uid`, `id`, `type_id`, `activation_type`, `snippet`
+
+### Explicit behavior contract
+- `gamedata` lookup by `uid` resolves to optional automation.
+- `run_action` validates entitlement and runs automation when available.
+- If no automation exists, execution degrades to descriptive output.
+
+### INFERRED FROM CODE
+- Action contract is partially externalized through compendium lookup (`uid` indirection).
 
 ## Contract: Target
 
 Primary sources:
+- `cogs5e/utils/targetutils.py`
 - `cogs5e/models/automation/effects/target.py`
 - `cogs5e/models/automation/runtime.py`
-- `cogs5e/utils/targetutils.py`
 
-### Explicit fields/shape
-- Runtime target may be one of: statblock/combatant object, string label, or `None`.
-- Target selectors in automation: `all`, `each`, `self`, `parent`, `children`, numeric index.
+### Explicit forms
+- Target input may be:
+  - combat statblock/combatant
+  - string label
+  - `None`
+- Target selectors supported by `Target` effect:
+  - `all`, `each`, `self`, `parent`, `children`, integer index
 
-### Explicit behaviors
-- Per-target execution creates `TargetIteration` results with:
-  - `target_type`, `is_simple`, `target_id`, `target_index`, `target_iteration`, `results[]`
-- Supports repeated rolls/iterations via `-rr` with capped iteration count.
-- Supports target sorting modes (`hp_asc`, `hp_desc`).
+### Explicit behavior contract
+- Target resolution in command layer produces `(caster, targets, combat)`.
+- Target iteration produces `TargetIteration` result nodes with:
+  - `target_type`, `is_simple`, `target_id`, `target_index`, `target_iteration`, `results`
 
-### Inferred contract constraints
-- Stable target ordering materially affects deterministic outcomes for multi-target actions.
-- "Simple" targets are display-only/non-stateful from combat perspective.
+### INFERRED FROM CODE
+- Stable target ordering is materially important to deterministic outcome reproducibility.
 
 ## Contract: Turn / Initiative
 
@@ -74,86 +97,73 @@ Primary source:
 - `cogs5e/initiative/combat.py`
 
 ### Explicit state
-- `round_num`, `turn_num`, `current_index`, `combatants[]` sorted by initiative.
+- `combatants[]`, `round_num`, `turn_num`, `current_index`, `options`
 
-### Explicit behaviors
-- `advance_turn()` returns `(changed_round, messages[])` and triggers `combatant.on_turn()` on all combatants.
-- `rewind_turn()`, `goto_turn(...)`, `skip_rounds(...)`, `end_round()` provide non-linear control.
-- Optional dynamic re-roll each round (`options.dynamic`).
+### Explicit behavior contract
+- Turn movement methods:
+  - `advance_turn() -> (changed_round: bool, messages: list[str])`
+  - `rewind_turn()`, `goto_turn(...)`, `skip_rounds(...)`, `end_round()`
+- Ordering contract:
+  - `sort_combatants()` sorts by `(init, init_skill)` descending and rewrites indices.
 
-### Inferred contract constraints
-- `current_index` + sorted combatant list is the canonical turn pointer.
-- Turn advancement is stateful and side-effectful (effect ticking + optional rerolls).
+### INFERRED FROM CODE
+- `current_index` + sorted combatant array is the active-turn source of truth.
 
-## Contract: Effect / Condition (Initiative Effect)
+## Contract: Effect / Condition
 
 Primary sources:
 - `cogs5e/initiative/effects/effect.py`
 - `cogs5e/initiative/effects/passive.py`
 - `cogs5e/models/automation/effects/ieffect.py`
+- `cogs5e/models/automation/effects/condition.py`
 
-### Explicit fields
+### Explicit effect fields
 - Identity: `id`, `name`
-- Passive modifiers: `effects` (`InitPassiveEffect` schema)
-- Granted interactions: `attacks[]`, `buttons[]`
-- Duration model: `duration`, `end_round`, `end_on_turn_end`, `tick_on_combatant_id`
+- Passive effect payload: `effects` (`InitPassiveEffect`)
+- Interactions granted: `attacks[]`, `buttons[]`
+- Duration: `duration`, `end_round`, `end_on_turn_end`, `tick_on_combatant_id`
 - Relationships: `parent`, `children[]`
 - Concentration: `concentration`
-- Display text: `desc`
+- Description: `desc`
 
-### Explicit behaviors
-- `remaining` ticks computed from round/index and tick mode.
-- Parent/child linking with references to combatant/effect IDs.
-- Concentration conflicts remove prior concentration effects on add.
+### Explicit effect behavior contract
+- `InitiativeEffect.new(...)` computes end-round semantics.
+- `Combatant.add_effect(...)` enforces concentration conflict behavior.
+- `Condition` effect branches execution to `onTrue` / `onFalse` paths.
 
-### Inferred contract constraints
-- Effect graph can cascade; removing parents may impact children.
-- Passive effect fields are sparse; absent keys imply no modifier.
+### INFERRED FROM CODE
+- Parent/child effect relationships form a directed effect graph used by later interactions.
 
-## Contract: Action Execution
+## Contract: Result / Outcome
+
+Primary source:
+- `cogs5e/models/automation/results.py`
+
+### Explicit contract
+- Root node:
+  - `AutomationResult(children, is_spell, caster_needs_commit)`
+- Child node types include:
+  - `TargetResult`, `AttackResult`, `SaveResult`, `DamageResult`, `IEffectResult`, `ConditionResult`, etc.
+- All results support recursive serialization via `to_dict()`.
+
+### INFERRED FROM CODE
+- Result tree acts as the canonical execution trace payload for downstream logging/testing/integration.
+
+## Contract: Persistence Boundary
 
 Primary sources:
 - `cogs5e/utils/actionutils.py`
-- `cogs5e/models/automation/__init__.py`
-- `cogs5e/models/automation/runtime.py`
+- `cogs5e/initiative/combat.py`
 
-### Explicit pipeline
-1. Select action/attack
-2. Build execution context (`AutomationContext`)
-3. Preflight effects
-4. Run effect graph in order
-5. Build output payload (embed queues)
-6. Commit state (`combat.final` and/or caster commit)
+### Explicit behavior contract
+- Post-run commit policy in `run_automation`:
+  - If combat exists: call `combat.final(ctx)`.
+  - Else may commit caster depending on `result.caster_needs_commit`/override flags.
+- `Combat.final` performs async summary update and combat commit (and optional NLP hook).
 
-### Explicit execution context elements
-- Inputs: caster, targets, args, combat, spell/overrides, flags controlling ieffect applicability.
-- Runtime metavars: `caster`, `targets`, `target`, `lastAttackDidHit`, `lastDamage`, etc.
-- Output channels: meta/field/footer queues and PM queue.
+### INFERRED FROM CODE
+- Execution and persistence are orchestrated in one path, rather than decoupled transactional layers.
 
-### Inferred contract constraints
-- Side effects and presentation are co-executed in same pass.
-- Commit semantics depend on runtime flags and combat membership.
-
-## Contract: Result / State Update
-
-Primary sources:
-- `cogs5e/models/automation/results.py`
-- `cogs5e/models/automation/effects/*`
-
-### Explicit result model
-- Root: `AutomationResult(children, is_spell, caster_needs_commit)`
-- Typed nodes: `TargetResult`, `AttackResult`, `SaveResult`, `DamageResult`, `IEffectResult`, etc.
-- All nodes are dataclasses with recursive `to_dict` support.
-
-### Explicit state update triggers
-- Damage effect mutates target HP/temp HP.
-- IEffect addition mutates combatant effect list and possibly concentration state.
-- Commit after run persists combat/caster depending on context.
-
-### Inferred contract constraints
-- Result tree is both execution trace and machine-readable post-state event log.
-- Deterministic auditability is feasible if RNG and ordering are externally controlled.
-
-## Contract Gaps / Unclear Areas
-- Unclear from static inspection: full ordering guarantees under concurrent command execution.
-- Unclear from static inspection: whether any effects rely on nondeterministic external services during normal run paths.
+## UNCLEAR FROM STATIC INSPECTION
+- Strong ordering guarantees for concurrent executions in a single combat channel.
+- Full guarantees around idempotency/retry behavior if commit and output delivery diverge due runtime failures.
